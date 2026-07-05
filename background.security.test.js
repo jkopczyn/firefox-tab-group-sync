@@ -197,12 +197,14 @@ describe('Security: saveStateToCloud', () => {
     await saveStateToCloud();
 
     const lastCall = browser.storage.sync.set.mock.calls.slice(-1)[0][0];
-    const snapshot = lastCall.state_test_id;
-    expect(snapshot.deviceName).toBe(longName.substring(0, 32));
-    
-    // For small payloads, we now use the compatible V1 format (uncompressed)
-    expect(snapshot.isCompressed).toBeUndefined();
-    expect(snapshot.groups).toBeDefined();
-    expect(snapshot.groups[0].title).toBe('Group');
+    const envelope = lastCall.state_test_id;
+    expect(envelope.deviceName).toBe(longName.substring(0, 32));
+
+    // V4 envelopes are always compressed; the payload carries the same name
+    expect(envelope.v).toBe(4);
+    expect(envelope.isCompressed).toBe(true);
+    const payload = await decompressData(envelope.data);
+    expect(payload.deviceName).toBe(longName.substring(0, 32));
+    expect(payload.groups[0].title).toBe('Group');
   });
 });

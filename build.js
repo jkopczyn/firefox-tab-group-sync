@@ -38,6 +38,8 @@ const filesToInclude = [
   'manifest.json',
   'background.js',
   'background.logic.js',
+  'storage.js',
+  'groups.js',
   'utils.js',
   'popup.html',
   'popup.js',

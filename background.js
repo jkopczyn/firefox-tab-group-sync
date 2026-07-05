@@ -1,5 +1,12 @@
-import { normalizeUrl, VALID_COLORS, MAX_TITLE_LENGTH } from './utils.js';
-import { getDeviceInfo, saveStateToCloud as saveStateLogic, syncGroupsFromRemote } from './background.logic.js';
+import {
+  getDeviceInfo,
+  saveStateToCloud as saveStateLogic,
+  syncGroupsFromRemote,
+  saveNamedSnapshot,
+  deleteClosedGroup,
+} from './background.logic.js';
+import { handleGroupRemoved, reconcileOnStartup, refreshRegistry } from './groups.js';
+import { recordRemoteChange, deviceKeyFor } from './storage.js';
 
 /**
  * Firefox Tab Group Syncer - Background Script
@@ -78,8 +85,37 @@ function setActionStatus(status) {
 
 // --- CORE LOGIC ---
 
+// Saves are gated behind startup reconciliation: right after a browser launch
+// the session is still restoring, and pushing that partial state would mark
+// every not-yet-restored group as closed. Mid-session event-page wakes don't
+// fire onStartup, so the gate stays open there.
+let reconcileGate = Promise.resolve();
+
+function scheduleReconcile(delayMs) {
+  reconcileGate = (async () => {
+    await new Promise(resolve => setTimeout(resolve, delayMs));
+    const deviceInfo = await getDeviceInfo();
+    await reconcileOnStartup(deviceInfo);
+  })().catch((error) => {
+    console.error("Reconcile Error:", error);
+  });
+  reconcileGate.then(() => triggerAutoSave());
+}
+
+if (browser.runtime.onStartup) {
+  // Give session restore time to reopen windows and groups before judging
+  // which groups are gone.
+  browser.runtime.onStartup.addListener(() => scheduleReconcile(8000));
+}
+if (browser.runtime.onInstalled) {
+  // Also runs the lazy V4 migration: the first composed save rewrites the
+  // device record in the new format.
+  browser.runtime.onInstalled.addListener(() => scheduleReconcile(1000));
+}
+
 async function saveStateToCloud() {
   try {
+    await reconcileGate;
     const count = await saveStateLogic();
     if (count !== undefined && count !== null) {
       setActionStatus("synced");
@@ -107,20 +143,78 @@ function triggerAutoSave() {
   });
 }
 
+// Pushes without the debounce, for deliberate user actions (closing a group,
+// force sync, renames) where waiting 2s just looks broken.
+function triggerImmediateSave() {
+  clearTimeout(debounceTimer);
+  setActionStatus("pending");
+  lastAutoSave = saveStateToCloud();
+  return lastAutoSave;
+}
+
+// The registry in storage.local mirrors open groups so that when a group is
+// removed (its tabs are already gone by then) we still know what was in it.
+// Refreshed on a short debounce, separate from the slower sync push.
+let registryTimer;
+function triggerRegistryRefresh() {
+  clearTimeout(registryTimer);
+  registryTimer = setTimeout(() => {
+    refreshRegistry().catch((error) => console.error("Registry refresh failed:", error));
+  }, 300);
+}
+
 // Add listeners to auto-save on any change to tabs or groups.
 if (browser.tabGroups) {
   browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     // Trigger on page load completion or URL change.
     if (changeInfo.status === 'complete' || changeInfo.url) {
+      triggerRegistryRefresh();
       triggerAutoSave();
     }
   });
-  browser.tabs.onMoved.addListener(triggerAutoSave);
+  browser.tabs.onMoved.addListener(() => {
+    triggerRegistryRefresh();
+    triggerAutoSave();
+  });
   browser.tabs.onRemoved.addListener(triggerAutoSave);
-  browser.tabGroups.onUpdated.addListener(triggerAutoSave);
-  browser.tabGroups.onCreated.addListener(triggerAutoSave);
-  browser.tabGroups.onRemoved.addListener(triggerAutoSave);
+  browser.tabGroups.onUpdated.addListener(() => {
+    triggerRegistryRefresh();
+    triggerAutoSave();
+  });
+  browser.tabGroups.onCreated.addListener(() => {
+    triggerRegistryRefresh();
+    triggerAutoSave();
+  });
+  browser.tabGroups.onRemoved.addListener(async (group, removeInfo) => {
+    try {
+      const action = await handleGroupRemoved(group, removeInfo);
+      if (action === 'closed' || action === 'dropped') {
+        // Deliberate user action: record the closure right away.
+        await triggerImmediateSave();
+      } else {
+        triggerAutoSave();
+      }
+    } catch (error) {
+      console.error("Group removal handling failed:", error);
+      setActionStatus("error");
+    }
+  });
 }
+
+// Track when data last arrived from Firefox Sync, so the popup can show
+// whether cross-device sync is actually delivering.
+browser.storage.onChanged.addListener(async (changes, areaName) => {
+  if (areaName !== 'sync') return;
+  try {
+    const { device_id } = await browser.storage.local.get('device_id');
+    const ownPrefix = deviceKeyFor(device_id || '');
+    if (Object.keys(changes).some(k => !k.startsWith(ownPrefix))) {
+      await recordRemoteChange();
+    }
+  } catch (error) {
+    console.error("Sync-health tracking failed:", error);
+  }
+});
 
 // Listen for messages from the popup.
 browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -148,6 +242,24 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
       });
     return true; // Required for async sendResponse.
   }
+  if (message.type === "saveSnapshot") {
+    saveNamedSnapshot(message.name)
+      .then((result) => sendResponse({ status: "success", ...result }))
+      .catch((err) => {
+        console.error("Snapshot save failed:", err);
+        sendResponse({ status: "error", message: err.message });
+      });
+    return true; // Required for async sendResponse.
+  }
+  if (message.type === "deleteClosedGroup") {
+    deleteClosedGroup(message.recordKey, message.gid)
+      .then(() => sendResponse({ status: "success" }))
+      .catch((err) => {
+        console.error("Closed-group delete failed:", err);
+        sendResponse({ status: "error", message: err.message });
+      });
+    return true; // Required for async sendResponse.
+  }
   if (message.type === "waitForAutoSave") {
     lastAutoSave
       .then((count) => {
@@ -165,6 +277,9 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 });
 
-// Initial Save on Startup
+// Initial save on load goes through the debounce rather than running
+// immediately: at browser launch, onStartup fires after module evaluation and
+// swaps in the reconciliation gate — an immediate save here would race past
+// it and push the still-restoring (partial) session state.
 setActionStatus("pending");
-lastAutoSave = saveStateToCloud();
+triggerAutoSave();

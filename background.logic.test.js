@@ -57,7 +57,7 @@ describe('background.logic', () => {
   });
 
   describe('saveStateToCloud', () => {
-    it('should save the current tab groups to sync storage (compatible V1 format)', async () => {
+    it('should save the current tab groups as a V4 compressed envelope', async () => {
       browser.storage.local.get.mockResolvedValue({ device_id: 'test_id' });
       browser.tabGroups.query.mockResolvedValue([
         { id: 1, title: 'Group 1', color: 'blue' },
@@ -68,15 +68,24 @@ describe('background.logic', () => {
 
       await saveStateToCloud();
 
-      expect(browser.storage.sync.set).toHaveBeenCalledWith({
-        state_test_id: expect.objectContaining({
-          timestamp: expect.any(Number),
-          deviceName: null,
-          groups: [{ title: 'Group 1', color: 'blue', tabs: ['https://example.com/1'] }]
-        }),
+      const envelope = browser.storage.sync.set.mock.calls[0][0].state_test_id;
+      expect(envelope).toMatchObject({
+        v: 4,
+        kind: 'device',
+        timestamp: expect.any(Number),
+        deviceName: null,
+        isCompressed: true,
       });
-      const lastCall = browser.storage.sync.set.mock.calls[0][0];
-      expect(lastCall.state_test_id.isCompressed).toBeUndefined();
+      // compressData is mocked as JSON.stringify
+      const payload = JSON.parse(envelope.data);
+      expect(payload.groups).toHaveLength(1);
+      expect(payload.groups[0]).toMatchObject({
+        title: 'Group 1',
+        color: 'blue',
+        tabs: ['https://example.com/1'],
+        state: 'open',
+      });
+      expect(payload.groups[0].gid).toMatch(/^grp_/);
     });
 
     it('should truncate group titles that exceed MAX_TITLE_LENGTH', async () => {
@@ -94,7 +103,8 @@ describe('background.logic', () => {
       await saveStateToCloud();
 
       const lastCall = browser.storage.sync.set.mock.calls.slice(-1)[0][0];
-      expect(lastCall.state_test_id.groups[0].title).toBe(expectedTitle);
+      const payload = JSON.parse(lastCall.state_test_id.data);
+      expect(payload.groups[0].title).toBe(expectedTitle);
     });
 
     it('should split payload into chunks when it exceeds 8KB', async () => {

@@ -140,7 +140,7 @@ describe('Backward Compatibility', () => {
   });
 
   describe('saveStateToCloud Compatibility', () => {
-    it('should save small snapshots in V1 format (uncompressed, no meta)', async () => {
+    it('should save small snapshots as a single V4 envelope (always compressed)', async () => {
       browser.storage.local.get.mockResolvedValue({ device_id: 'test_dev' });
       browser.tabGroups.query.mockResolvedValue([{ id: 1, title: 'Small', color: 'blue' }]);
       browser.tabs.query.mockResolvedValue([{ url: 'https://short.com', groupId: 1 }]);
@@ -148,15 +148,20 @@ describe('Backward Compatibility', () => {
 
       await saveStateToCloud();
 
-      expect(browser.storage.sync.set).toHaveBeenCalledWith({
-        state_test_dev: expect.objectContaining({
-          groups: [{ title: 'Small', color: 'blue', tabs: ['https://short.com'] }]
-        })
-      });
-      // Should NOT contain meta keys like isCompressed in the top level if it's V1 format
       const savedData = browser.storage.sync.set.mock.calls[0][0].state_test_dev;
-      expect(savedData.isCompressed).toBeUndefined();
+      expect(savedData.v).toBe(4);
+      expect(savedData.kind).toBe('device');
+      expect(savedData.isCompressed).toBe(true);
       expect(savedData.chunkCount).toBeUndefined();
+
+      const payload = JSON.parse(savedData.data.replace('COMPRESSED:', ''));
+      expect(payload.groups[0]).toMatchObject({
+        title: 'Small',
+        color: 'blue',
+        tabs: ['https://short.com'],
+        state: 'open',
+      });
+      expect(payload.groups[0].gid).toMatch(/^grp_/);
     });
 
     it('should save large snapshots in V3 format (compressed)', async () => {

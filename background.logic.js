@@ -1,4 +1,22 @@
-import { normalizeUrl, VALID_COLORS, MAX_TITLE_LENGTH, compressData, decompressData } from './utils.js';
+import { normalizeUrl, VALID_COLORS } from './utils.js';
+import {
+  readRecord,
+  writeRecord,
+  writeDeviceRecord,
+  writeSnapshotRecord,
+  getSettings,
+  deviceKeyFor,
+  recordPush,
+} from './storage.js';
+import {
+  composeDeviceState,
+  clearConsumedPending,
+  captureLiveGroups,
+  getRegistry,
+  setRegistry,
+  getPendingClosed,
+  setPendingClosed,
+} from './groups.js';
 
 export async function getDeviceInfo() {
   let info = await browser.storage.local.get(["device_id", "device_name"]);
@@ -20,118 +38,82 @@ export async function saveStateToCloud() {
       return;
     }
 
-    const groups = await browser.tabGroups.query({});
-    const allTabs = await browser.tabs.query({});
+    const settings = await getSettings();
+    const { payload, consumedPendingGids } = await composeDeviceState(deviceInfo);
+    const key = deviceKeyFor(deviceInfo.device_id);
 
-    // Group tabs by groupId to avoid N+1 queries
-    const tabsByGroup = {};
-    for (const tab of allTabs) {
-      if (!tabsByGroup[tab.groupId]) {
-        tabsByGroup[tab.groupId] = [];
-      }
-      tabsByGroup[tab.groupId].push(tab);
-    }
+    const { bytes, evicted } = await writeDeviceRecord(
+      key, payload, { deviceName: payload.deviceName }, settings
+    );
+    await clearConsumedPending(consumedPendingGids);
+    await recordPush();
 
-    const payload = [];
-
-    for (const group of groups) {
-      const tabs = tabsByGroup[group.id] || [];
-
-      // Filter out invalid URLs (e.g., about:, chrome:, file:)
-      const validTabs = tabs.filter(t => normalizeUrl(t.url));
-
-      if (validTabs.length > 0) {
-        // Security enhancement: Truncate title to prevent storage exhaustion
-        const safeTitle = (group.title || "Untitled Group").substring(0, MAX_TITLE_LENGTH);
-
-        payload.push({
-          title: safeTitle,
-          color: group.color || "grey",
-          tabs: validTabs.map(t => t.url)
-        });
-      }
-    }
-
-    const key = `state_${deviceInfo.device_id}`;
-    // Security enhancement: Truncate device name to 32 chars to prevent storage bloat
-    const safeDeviceName = deviceInfo.device_name ? deviceInfo.device_name.substring(0, 32) : null;
-
-    const snapshot = {
-      timestamp: Date.now(),
-      deviceName: safeDeviceName,
-      groups: payload
-    };
-
-    const json = JSON.stringify(snapshot);
-    const CHUNK_SIZE = 8000; // Leave room for overhead
-
-    if (json.length < CHUNK_SIZE) {
-      // Transition Phase: For small snapshots, use the most compatible (V1) format.
-      // This allows older versions of the extension on other devices to still read this data.
-      await browser.storage.sync.set({ [key]: snapshot });
-
-      // Cleanup any legacy chunks from this device
-      const allData = await browser.storage.sync.get(null);
-      const keysToRemove = Object.keys(allData).filter(k => k.startsWith(`${key}_chunk_`));
-      if (keysToRemove.length > 0) {
-        await browser.storage.sync.remove(keysToRemove);
-      }
-      console.log(`[Auto-Save] Synced ${payload.length} groups using compatible V1 format.`);
-      return payload.length;
-    }
-
-    const compressed = await compressData(snapshot);
-
-    const metaKeyData = {
-      timestamp: snapshot.timestamp,
-      deviceName: safeDeviceName,
-      isCompressed: true
-    };
-
-    if (compressed.length < CHUNK_SIZE) {
-      // Single item storage
-      metaKeyData.data = compressed;
-      await browser.storage.sync.set({ [key]: metaKeyData });
-
-      // Cleanup any legacy chunks from this device
-      const allData = await browser.storage.sync.get(null);
-      const keysToRemove = Object.keys(allData).filter(k => k.startsWith(`${key}_chunk_`));
-      if (keysToRemove.length > 0) {
-        await browser.storage.sync.remove(keysToRemove);
-      }
-    } else {
-      // Chunked storage
-      const chunks = [];
-      for (let i = 0; i < compressed.length; i += CHUNK_SIZE) {
-        chunks.push(compressed.substring(i, i + CHUNK_SIZE));
-      }
-
-      metaKeyData.chunkCount = chunks.length;
-
-      const storagePayload = { [key]: metaKeyData };
-      chunks.forEach((chunk, i) => {
-        storagePayload[`${key}_chunk_${i}`] = chunk;
-      });
-
-      await browser.storage.sync.set(storagePayload);
-
-      // Cleanup extra chunks from previous larger saves
-      const allData = await browser.storage.sync.get(null);
-      const extraKeys = Object.keys(allData).filter(k =>
-        k.startsWith(`${key}_chunk_`) &&
-        parseInt(k.split('_chunk_')[1]) >= chunks.length
-      );
-      if (extraKeys.length > 0) {
-        await browser.storage.sync.remove(extraKeys);
-      }
-    }
-
-    console.log(`[Auto-Save] Synced ${payload.length} groups to cloud. Compressed size: ${compressed.length} chars.`);
-    return payload.length;
+    const openCount = payload.groups.filter(g => g.state === 'open').length;
+    const closedCount = payload.groups.length - openCount;
+    console.log(`[Auto-Save] Synced ${openCount} open + ${closedCount} closed groups. Compressed size: ${bytes} chars.${evicted ? ` Evicted ${evicted} old closed group(s) for quota.` : ''}`);
+    return openCount;
 
   } catch (error) {
     console.error("Save Error:", error);
     return null;
+  }
+}
+
+/**
+ * "Save As": captures the current open groups into a new, immutable named
+ * snapshot record. Throws when the snapshot cap or quota would be exceeded.
+ */
+export async function saveNamedSnapshot(name) {
+  const trimmed = (name || '').trim().substring(0, 64);
+  if (!trimmed) {
+    throw new Error('Snapshot name is required.');
+  }
+  const deviceInfo = await getDeviceInfo();
+  const live = await captureLiveGroups();
+  const payload = {
+    v: 4,
+    name: trimmed,
+    timestamp: Date.now(),
+    sourceDeviceName: deviceInfo.device_name ? deviceInfo.device_name.substring(0, 32) : null,
+    groups: live.map(({ title, color, tabs }) => ({ title, color, tabs })),
+  };
+  const key = `snap_${crypto.randomUUID()}`;
+  await writeSnapshotRecord(key, payload, await getSettings());
+  return { key, groupCount: payload.groups.length };
+}
+
+/**
+ * Removes one closed group from a device record — works on this device's
+ * record or a remote one (the record is rewritten in place; the base-re-read
+ * in composeDeviceState makes the deletion stick on the owning device too).
+ */
+export async function deleteClosedGroup(recordKey, gid) {
+  const allData = await browser.storage.sync.get(null);
+  const payload = await readRecord(allData, recordKey);
+  if (!payload || !Array.isArray(payload.groups)) {
+    throw new Error(`Record "${recordKey}" not found.`);
+  }
+  const before = payload.groups.length;
+  payload.groups = payload.groups.filter(g => !(g.gid === gid && g.state === 'closed'));
+  if (payload.groups.length === before) {
+    throw new Error('Closed group not found in that record.');
+  }
+  payload.timestamp = Date.now();
+  await writeRecord(recordKey, payload, { kind: 'device', deviceName: payload.deviceName });
+
+  // If it was ours, purge local traces so a pending queue can't resurrect it.
+  const deviceInfo = await getDeviceInfo();
+  if (recordKey === deviceKeyFor(deviceInfo.device_id)) {
+    const pending = await getPendingClosed();
+    if (pending[gid]) {
+      delete pending[gid];
+      await setPendingClosed(pending);
+    }
+    const registry = await getRegistry();
+    if (registry[gid]) {
+      delete registry[gid];
+      await setRegistry(registry);
+    }
   }
 }
 
@@ -263,34 +245,10 @@ export async function restoreFromCloud(snapshotKey, selectedGroups, options = {}
   console.log("[Sync] Starting restore process for selected groups...");
 
   const allData = await browser.storage.sync.get(null);
-  let snapshot = allData[snapshotKey];
+  const snapshot = await readRecord(allData, snapshotKey);
 
   if (!snapshot) {
     throw new Error(`Snapshot key "${snapshotKey}" not found.`);
-  }
-
-  // Handle chunked and/or compressed data
-  if (snapshot.chunkCount) {
-    let reassembled = "";
-    for (let i = 0; i < snapshot.chunkCount; i++) {
-      const chunk = allData[`${snapshotKey}_chunk_${i}`];
-      if (chunk) reassembled += chunk;
-    }
-    try {
-      if (snapshot.isCompressed) {
-        snapshot = await decompressData(reassembled);
-      } else {
-        snapshot = JSON.parse(reassembled);
-      }
-    } catch (e) {
-      throw new Error(`Failed to reassemble/decompress chunked snapshot for "${snapshotKey}": ${e.message}`);
-    }
-  } else if (snapshot.isCompressed) {
-    try {
-      snapshot = await decompressData(snapshot.data);
-    } catch (e) {
-      throw new Error(`Failed to decompress snapshot for "${snapshotKey}": ${e.message}`);
-    }
   }
 
   const groupsToSync = snapshot.groups.filter(g => selectedGroups.includes(g.title));

@@ -19,7 +19,8 @@
   "permissions": [
     "tabs",
     "tabGroups",
-    "storage"
+    "storage",
+    "sessions"
   ],
   "background": {
     "scripts": [
