@@ -7,12 +7,24 @@ A simple Firefox extension to sync your tab groups across different devices usin
 
 ## How It Works
 
-This extension takes a snapshot of your current tab groups and saves it to your browser's sync storage. On another device, you can then merge those saved groups into your current session.
+This extension continuously records your open tab groups to your browser's sync storage. On another device, you can then merge those groups into your current session.
 
 The sync logic is additive and safe:
 - Creates groups that don't exist locally.
 - Adds missing tabs to existing groups by matching the group title.
 - Does not remove local tabs or groups that are not present in the remote snapshot (prevents accidental data loss).
+
+### Closed groups
+
+Firefox gives extensions no access to natively saved (closed) tab groups, so the extension tracks them itself: when a tab group disappears, its last-known contents are kept as a **closed group** on that device's record instead of being dropped. Closed groups are visible from every synced device, can be reopened anywhere with "Open here", and can be deleted from the popup. Small groups (a configurable tab-count threshold, default ≤ 2 tabs) are assumed to have been deleted on purpose and are not kept.
+
+### Named snapshots (Save As)
+
+"Save snapshot" captures the machine's current open groups into a new, immutable named record — repeat saves create new snapshots rather than overwriting. Renaming the device record is a separate action.
+
+### Freshness
+
+The popup's "This Device" view is built live from the browser, not from sync storage. Every remote record shows its age, and the footer shows when this device last pushed and when data last arrived from Firefox Sync. Note that cross-device propagation runs on Firefox Sync's own schedule (typically minutes) — the extension cannot speed that up, only report it honestly.
 
 ## Prerequisite: Enable Tab Groups
 
