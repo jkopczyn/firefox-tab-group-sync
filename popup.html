@@ -425,6 +425,97 @@
       background-color: var(--border);
     }
 
+    .snapshot-settings { margin-top: 5px; }
+    #snapshot-name-input {
+      flex-grow: 1;
+      padding: 5px;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: var(--panel);
+      color: var(--text);
+    }
+    #save-snapshot-btn {
+      padding: 5px 10px;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text);
+      cursor: pointer;
+    }
+    #save-snapshot-btn:hover { background: var(--border); }
+
+    .threshold-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-top: 5px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    #closed-threshold-input {
+      width: 42px;
+      padding: 2px 4px;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: var(--panel);
+      color: var(--text);
+    }
+
+    .closed-section { margin-top: 12px; }
+    .closed-section-header {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+      margin-bottom: 6px;
+    }
+    .closed-section-header .count-badge {
+      background: var(--border);
+      border-radius: 8px;
+      padding: 0 7px;
+      font-size: 11px;
+    }
+    .group-card.closed { opacity: 0.8; border-style: dashed; }
+    .closed-meta { display: flex; align-items: center; gap: 6px; }
+    .closed-action {
+      padding: 2px 8px;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text);
+      cursor: pointer;
+      font-size: 11px;
+    }
+    .closed-action:hover { background: var(--border); }
+    .closed-action.delete { color: #d92121; font-weight: bold; padding: 2px 7px; }
+
+    .record-age { color: var(--muted-2); font-size: 11px; }
+    .record-age.stale { color: #f59e0b; }
+
+    .sync-health-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+      font-size: 10px;
+      color: var(--muted-2);
+    }
+    #sync-health .stale { color: #f59e0b; }
+    .quota-usage { display: flex; align-items: center; gap: 5px; }
+    .quota-track {
+      width: 70px;
+      height: 6px;
+      background: var(--border);
+      border-radius: 3px;
+      overflow: hidden;
+    }
+    #quota-fill { height: 100%; background: var(--accent); border-radius: 3px; width: 0; }
+    #quota-fill.warn { background: #f59e0b; }
+
   </style>
 </head>
 <body>
@@ -432,8 +523,17 @@
   <div class="header">
     <div class="device-settings">
       <input type="text" id="device-name-input" maxlength="32" placeholder="Set Current Device Name (Optional)">
-      <button id="save-device-name">Save</button>
+      <button id="save-device-name" title="Rename this device's record">Rename</button>
       <button id="force-sync-btn" title="Force push current tab groups to sync">Force push</button>
+    </div>
+    <div class="device-settings snapshot-settings">
+      <input type="text" id="snapshot-name-input" maxlength="64" placeholder="Save current groups as a new snapshot…">
+      <button id="save-snapshot-btn" title="Save a new, named snapshot of this machine's open groups (Save As)">Save snapshot</button>
+    </div>
+    <div class="threshold-row" title="A group closed with this many tabs or fewer is treated as deleted rather than kept as a closed group.">
+      <span>Treat closed groups with ≤</span>
+      <input type="number" id="closed-threshold-input" min="0" max="99">
+      <span>tabs as deleted</span>
     </div>
     <div class="device-row">
       <div id="device-sync-status" class="device-sync-status"></div>
@@ -477,6 +577,14 @@
       <input type="checkbox" id="mirror-checkbox">
       <span>Mirror</span><span class="mirror-warning">!</span>
     </label>
+  </div>
+
+  <div class="sync-health-row">
+    <div id="sync-health"></div>
+    <div class="quota-usage" title="Firefox Sync storage used by this extension">
+      <div class="quota-track"><div id="quota-fill"></div></div>
+      <span id="quota-text"></span>
+    </div>
   </div>
 
   <div class="footer">

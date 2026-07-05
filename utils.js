@@ -171,6 +171,127 @@ export function createGroupCard(remoteGroup, localGroups, localTabs) {
   return card;
 }
 
+/** Formats a timestamp as a compact relative age, e.g. "4 min ago". */
+export function formatAge(timestamp) {
+  if (!timestamp) return 'never';
+  const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+  if (seconds < 60) return 'just now';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days} d ago`;
+}
+
+/**
+ * Renders a closed (no longer open) group: muted, read-only tab list with
+ * "Open here" and "Delete" actions instead of sync checkboxes.
+ */
+export function createClosedGroupCard(group, { onOpenHere, onDelete } = {}) {
+  const card = document.createElement('div');
+  card.className = 'group-card closed';
+
+  const groupHeader = document.createElement('div');
+  groupHeader.className = 'group-header';
+
+  const groupLeft = document.createElement('div');
+  groupLeft.className = 'group-left';
+
+  const colorMap = { blue: '#0060df', red: '#d92121', green: '#2ac769', orange: '#ff9400', yellow: '#ffcb00', purple: '#9059ff', pink: '#ff4bda', cyan: '#00c3e1', grey: '#737373' };
+  const colorKey = VALID_COLORS.includes(group.color) ? group.color : 'grey';
+
+  const toggleBtn = document.createElement('button');
+  toggleBtn.className = 'group-toggle';
+  toggleBtn.type = 'button';
+  toggleBtn.setAttribute('aria-expanded', 'false');
+  toggleBtn.setAttribute('aria-label', 'Toggle tabs');
+  toggleBtn.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
+  toggleBtn.addEventListener('click', () => {
+    const expanded = card.classList.toggle('expanded');
+    toggleBtn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  });
+
+  const groupInfo = document.createElement('div');
+  groupInfo.className = 'group-info';
+
+  const colorDot = document.createElement('span');
+  colorDot.className = 'color-dot';
+  colorDot.style.backgroundColor = colorMap[colorKey];
+
+  const groupTitle = document.createElement('span');
+  groupTitle.className = 'group-title';
+  groupTitle.textContent = group.title;
+
+  groupInfo.appendChild(colorDot);
+  groupInfo.appendChild(groupTitle);
+  groupLeft.appendChild(toggleBtn);
+  groupLeft.appendChild(groupInfo);
+  groupHeader.appendChild(groupLeft);
+
+  const rightSide = document.createElement('div');
+  rightSide.className = 'closed-meta';
+
+  const meta = document.createElement('span');
+  meta.className = 'tab-count';
+  const validTabs = (group.tabs || [])
+    .map(t => (typeof t === 'string' ? t : t.url))
+    .filter(url => normalizeUrl(url) !== null);
+  meta.textContent = group.closedAt
+    ? `${validTabs.length} tabs · closed ${formatAge(group.closedAt)}`
+    : `${validTabs.length} tabs`;
+  rightSide.appendChild(meta);
+
+  if (onOpenHere) {
+    const openBtn = document.createElement('button');
+    openBtn.className = 'closed-action open-here';
+    openBtn.textContent = 'Open here';
+    openBtn.title = 'Recreate this group in this browser';
+    openBtn.onclick = (e) => {
+      e.stopPropagation();
+      onOpenHere(group);
+    };
+    rightSide.appendChild(openBtn);
+  }
+  if (onDelete) {
+    const deleteBtn = document.createElement('button');
+    deleteBtn.className = 'closed-action delete';
+    deleteBtn.innerHTML = '&times;';
+    deleteBtn.title = 'Forget this closed group';
+    deleteBtn.onclick = (e) => {
+      e.stopPropagation();
+      onDelete(group);
+    };
+    rightSide.appendChild(deleteBtn);
+  }
+
+  groupHeader.appendChild(rightSide);
+  card.appendChild(groupHeader);
+
+  const tabList = document.createElement('ul');
+  tabList.className = 'tab-list';
+  validTabs.forEach((url) => {
+    const item = document.createElement('li');
+    item.className = 'tab-item';
+    const label = document.createElement('span');
+    label.className = 'tab-url';
+    try {
+      const parsed = new URL(url);
+      const display = `${parsed.hostname}${parsed.pathname}${parsed.search}`;
+      label.textContent = display.length > 80 ? `${display.slice(0, 77)}...` : display;
+    } catch (e) {
+      label.textContent = url;
+    }
+    item.appendChild(label);
+    tabList.appendChild(item);
+  });
+  if (validTabs.length > 0) {
+    card.appendChild(tabList);
+  }
+
+  return card;
+}
+
 /**
  * Compresses an object using Gzip and returns a Base64 string.
  * @param {Object} obj

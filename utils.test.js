@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { normalizeUrl, createGroupCard, compressData, decompressData } from './utils.js';
+import { normalizeUrl, createGroupCard, createClosedGroupCard, formatAge, compressData, decompressData } from './utils.js';
 
 // Polyfill globals for JSDOM
 global.TextEncoder = global.TextEncoder || require('util').TextEncoder;
@@ -169,5 +169,50 @@ describe('Compression utils', () => {
 
     const decompressed = await decompressData(compressed);
     expect(decompressed).toEqual(data);
+  });
+});
+
+describe('formatAge', () => {
+  test('formats relative ages compactly', () => {
+    const now = Date.now();
+    expect(formatAge(null)).toBe('never');
+    expect(formatAge(now - 5000)).toBe('just now');
+    expect(formatAge(now - 4 * 60 * 1000)).toBe('4 min ago');
+    expect(formatAge(now - 3 * 60 * 60 * 1000)).toBe('3 h ago');
+    expect(formatAge(now - 2 * 24 * 60 * 60 * 1000)).toBe('2 d ago');
+  });
+});
+
+describe('createClosedGroupCard', () => {
+  const closedGroup = {
+    gid: 'grp_1',
+    title: 'Novel Research',
+    color: 'purple',
+    tabs: ['https://a.com', 'https://b.com', 'javascript:alert(1)'],
+    state: 'closed',
+    closedAt: Date.now() - 60 * 60 * 1000,
+  };
+
+  test('renders title, valid-tab count, and action buttons', () => {
+    const onOpenHere = jest.fn();
+    const onDelete = jest.fn();
+    const card = createClosedGroupCard(closedGroup, { onOpenHere, onDelete });
+
+    expect(card.classList.contains('closed')).toBe(true);
+    expect(card.querySelector('.group-title').textContent).toBe('Novel Research');
+    // Unsafe URLs are excluded from the count and the list
+    expect(card.querySelector('.tab-count').textContent).toContain('2 tabs');
+    expect(card.querySelectorAll('.tab-item')).toHaveLength(2);
+    expect(card.querySelector('.tab-checkbox')).toBeNull(); // read-only
+
+    card.querySelector('.closed-action.open-here').click();
+    expect(onOpenHere).toHaveBeenCalledWith(closedGroup);
+    card.querySelector('.closed-action.delete').click();
+    expect(onDelete).toHaveBeenCalledWith(closedGroup);
+  });
+
+  test('omits action buttons when no handlers are given', () => {
+    const card = createClosedGroupCard(closedGroup);
+    expect(card.querySelector('.closed-action')).toBeNull();
   });
 });
